@@ -219,8 +219,8 @@ const maxPathLength = 1024                                // maximum length for 
 
 // SanitizePath returns a sanitized version of the given path. Backslashes become slashes, a sequence of <>:"|?* becomes
 // one underscore, and a result over 1024 bytes is cut. A path that leads above its start loses the ".." elements that do
-// it, so the result joined to a directory stays inside it. A leading slash is kept, and so are names reserved on
-// Windows, such as NUL.
+// it, so the result joined to a directory stays inside it. This is a lexical operation and does not resolve
+// symbolic links. A leading slash is kept, and so are names reserved on Windows, such as NUL.
 func SanitizePath(s string) string {
 	s = strings.TrimSpace(s)
 	s = reInvalidPathChars.ReplaceAllString(filepath.Clean(s), "_")
