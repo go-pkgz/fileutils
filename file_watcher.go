@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -37,9 +38,10 @@ type FileEvent struct {
 
 // FileWatcher watches for file system events
 type FileWatcher struct {
-	watcher  *fsnotify.Watcher
-	callback func(FileEvent)
-	done     chan struct{}
+	watcher   *fsnotify.Watcher
+	callback  func(FileEvent)
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewFileWatcher creates a new file watcher for the specified path
@@ -126,10 +128,13 @@ func (fw *FileWatcher) watch() {
 	}
 }
 
-// Close stops watching and releases resources
-func (fw *FileWatcher) Close() error {
-	close(fw.done)
-	return fw.watcher.Close()
+// Close stops watching and releases resources. Another call does nothing and returns nil.
+func (fw *FileWatcher) Close() (err error) {
+	fw.closeOnce.Do(func() {
+		close(fw.done)
+		err = fw.watcher.Close()
+	})
+	return err
 }
 
 // AddPath adds a path to the watcher
