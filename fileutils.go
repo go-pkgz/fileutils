@@ -15,6 +15,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	slashpath "path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -216,7 +217,10 @@ func TempFileName(dir, pattern string) (string, error) {
 var reInvalidPathChars = regexp.MustCompile(`[<>:"|?*]+`) // invalid path characters
 const maxPathLength = 1024                                // maximum length for path
 
-// SanitizePath returns a sanitized version of the given path.
+// SanitizePath returns a sanitized version of the given path. Backslashes become slashes, a sequence of <>:"|?* becomes
+// one underscore, and a result over 1024 bytes is cut. A path that leads above its start loses the ".." elements that do
+// it, so the result joined to a directory stays inside it. A leading slash is kept, and so are names reserved on
+// Windows, such as NUL.
 func SanitizePath(s string) string {
 	s = strings.TrimSpace(s)
 	s = reInvalidPathChars.ReplaceAllString(filepath.Clean(s), "_")
@@ -228,7 +232,19 @@ func SanitizePath(s string) string {
 		s = s[:maxPathLength]
 	}
 
-	return s
+	// after the cleaning, only the ".." elements that lead above the start are left, and they come first
+	if rel := slashpath.Clean(strings.TrimLeft(s, "/")); rel != ".." && !strings.HasPrefix(rel, "../") {
+		return s
+	}
+	res := slashpath.Clean("/" + s) // drops them, as nothing is above the root
+	switch {
+	case strings.HasPrefix(s, "/"):
+		return res
+	case res == "/":
+		return "."
+	default:
+		return res[1:]
+	}
 }
 
 // MoveFile moves a file from src to dst.
