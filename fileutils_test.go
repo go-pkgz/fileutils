@@ -271,6 +271,18 @@ func TestSanitizePath(t *testing.T) {
 		{strings.Repeat("a", maxPathLength+10), strings.Repeat("a", maxPathLength)},
 		{"path\\to/file.txt", "path/to/file.txt"},
 		{"con/nul", "con/nul"},
+		// paths that lead above their start
+		{"../../dir/file.txt", "dir/file.txt"},
+		{`..\..\dir\file.txt`, "dir/file.txt"},
+		{`\..\dir\file.txt`, "/dir/file.txt"},
+		{`a/..\..\b`, "b"},
+		{"..", "."},
+		// paths that don't
+		{"/../dir/file.txt", "/dir/file.txt"},
+		{"dir/../file..txt", "file..txt"},
+		{"..dir/file.txt", "..dir/file.txt"},
+		{"dir/", "dir"},
+		{"", "."},
 	}
 
 	for i, tt := range tbl {

@@ -10,7 +10,7 @@ Package `fileutils` provides useful, high-level file operations.
 - `MoveFile` moves a file, using atomic rename when possible with a copy-and-delete fallback
 - `ListFiles` returns a sorted slice of file paths in a directory
 - `TempFileName` returns a new temporary file name using secure random generation
-- `SanitizePath` cleans a file path
+- `SanitizePath` cleans a file path and removes the `..` elements that lead above its start
 - `TouchFile` creates an empty file or updates the timestamps of an existing one
 - `Checksum` calculates a file checksum using MD5, SHA-1, SHA-2 and related algorithms
 - `FileWatcher` watches files or directories for changes
