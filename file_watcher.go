@@ -119,7 +119,7 @@ func (fw *FileWatcher) watch() {
 			if !ok {
 				return
 			}
-			// log error or call error callback
+			// print the error, because the callback gets only events
 			fmt.Printf("error: %v\n", err)
 
 		case <-fw.done:
@@ -160,7 +160,8 @@ func (fw *FileWatcher) RemovePath(path string) error {
 	return fw.watcher.Remove(path)
 }
 
-// WatchRecursive watches a directory recursively
+// WatchRecursive watches a directory and the subdirectories it has at the time of the call. Call AddPath for
+// a subdirectory made later to watch its files as well.
 func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) {
 	if dir == "" {
 		return nil, errors.New("empty directory path")
