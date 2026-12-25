@@ -147,8 +147,11 @@ func CopyDir(src, dst string) error {
 		return fmt.Errorf("can't list source files in %s: %w", src, err)
 	}
 	for _, srcFile := range list {
-		stripSrcDir := strings.TrimPrefix(srcFile, src)
-		dstFile := filepath.Join(dst, stripSrcDir)
+		relFile, err := filepath.Rel(src, srcFile)
+		if err != nil {
+			return fmt.Errorf("can't get path of %s in %s: %w", srcFile, src, err)
+		}
+		dstFile := filepath.Join(dst, relFile)
 		if err = CopyFile(srcFile, dstFile); err != nil {
 			return fmt.Errorf("can't copy %s to %s: %w", srcFile, dstFile, err)
 		}

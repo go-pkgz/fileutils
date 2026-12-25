@@ -232,6 +232,27 @@ func TestCopyDir(t *testing.T) {
 	t.Log(err)
 }
 
+func TestCopyDirSourcePath(t *testing.T) {
+	workDir, err := os.Getwd()
+	require.NoError(t, err)
+	src := filepath.Join(t.TempDir(), "src")
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(src, ".hidden"), []byte("hidden"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "sub", "file.txt"), []byte("file"), 0o600))
+	require.NoError(t, os.Chdir(src))
+	defer func() { require.NoError(t, os.Chdir(workDir)) }()
+
+	for _, path := range []string{src, src + "/", ".", "./", "../src", "./../src", "..//src", "sub/.."} {
+		t.Run(path, func(t *testing.T) {
+			dst := t.TempDir()
+			require.NoError(t, CopyDir(path, dst))
+			list, err := ListFiles(dst)
+			require.NoError(t, err)
+			assert.Equal(t, []string{filepath.Join(dst, ".hidden"), filepath.Join(dst, "sub", "file.txt")}, list)
+		})
+	}
+}
+
 func TestTempFileName(t *testing.T) {
 	r1, err := TempFileName("", "something-*.txt")
 	require.NoError(t, err)
