@@ -18,6 +18,7 @@ import (
 	slashpath "path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -142,14 +143,21 @@ func CopyFile(src, dst string) error {
 
 // CopyDir copies all files from src to dst, recursively
 func CopyDir(src, dst string) error {
-	list, err := ListFiles(src)
+	root := src
+	// Walk and Rel clean the path as text, and for "link/.." this can be another directory. Windows itself does the same.
+	if runtime.GOOS != "windows" && strings.Contains(src, "..") {
+		if resolved, err := filepath.EvalSymlinks(src); err == nil {
+			root = resolved
+		}
+	}
+	list, err := ListFiles(root)
 	if err != nil {
 		return fmt.Errorf("can't list source files in %s: %w", src, err)
 	}
 	for _, srcFile := range list {
-		relFile, err := filepath.Rel(src, srcFile)
+		relFile, err := filepath.Rel(root, srcFile)
 		if err != nil {
-			return fmt.Errorf("can't get path of %s in %s: %w", srcFile, src, err)
+			return fmt.Errorf("can't get path of %s in %s: %w", srcFile, root, err)
 		}
 		dstFile := filepath.Join(dst, relFile)
 		if err = CopyFile(srcFile, dstFile); err != nil {
@@ -159,9 +167,10 @@ func CopyDir(src, dst string) error {
 	return nil
 }
 
-// ListFiles gets recursive list of all files in a directory
+// ListFiles gets a recursive list of all files in a directory. The directory itself can be a symbolic link,
+// links inside it are listed and not followed.
 func ListFiles(directory string) (list []string, err error) {
-	err = filepath.Walk(directory, func(path string, info os.FileInfo, e error) error {
+	err = filepath.Walk(walkRoot(directory), func(path string, info os.FileInfo, e error) error {
 		if e != nil {
 			return e
 		}
@@ -175,6 +184,14 @@ func ListFiles(directory string) (list []string, err error) {
 		return list[i] < list[j]
 	})
 	return list, err
+}
+
+// walkRoot returns the directory for filepath.Walk, which follows a link to a directory only with a separator at the end
+func walkRoot(directory string) string {
+	if info, err := os.Lstat(directory); err == nil && info.Mode()&os.ModeSymlink != 0 && IsDir(directory) {
+		return directory + string(filepath.Separator)
+	}
+	return directory
 }
 
 // TempFileName returns a new temporary file name in the directory dir.

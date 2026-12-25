@@ -184,7 +184,7 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 	}
 
 	// add all subdirectories
-	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(walkRoot(dir), func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}

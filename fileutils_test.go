@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -209,6 +210,14 @@ func TestListFiles(t *testing.T) {
 	assert.Equal(t, []string{"testfiles/d1/d21/file21_d21.txt", "testfiles/d1/d21/file22_d21.txt",
 		"testfiles/d1/file1_d1.txt", "testfiles/file1.txt"}, list)
 
+	link := filepath.Join(t.TempDir(), "link")
+	target, err := filepath.Abs("testfiles/d1/d21")
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(target, link))
+	list, err = ListFiles(link)
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(link, "file21_d21.txt"), filepath.Join(link, "file22_d21.txt")}, list)
+
 	_, err = ListFiles("testfiles.bad")
 	assert.Error(t, err)
 }
@@ -239,18 +248,33 @@ func TestCopyDirSourcePath(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(src, ".hidden"), []byte("hidden"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "sub", "file.txt"), []byte("file"), 0o600))
+	require.NoError(t, os.Symlink(src, src+"-link"))
+	// ../other has files with the same names as the parent of the directory that ../other/link points to
+	other := filepath.Join(filepath.Dir(src), "other")
+	require.NoError(t, os.MkdirAll(filepath.Join(other, "sub"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(other, ".hidden"), []byte("other"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "sub", "file.txt"), []byte("other"), 0o600))
+	require.NoError(t, os.Symlink("../src/sub", filepath.Join(other, "link")))
 	require.NoError(t, os.Chdir(src))
 	defer func() { require.NoError(t, os.Chdir(workDir)) }()
 
-	for _, path := range []string{src, src + "/", ".", "./", "../src", "./../src", "..//src", "sub/.."} {
+	paths := []string{src, src + "/", ".", "./", "../src", "./../src", "..//src", "sub/..", "../src-link", "../src-link/"}
+	if runtime.GOOS != "windows" { // it cleans "link/.." as text
+		paths = append(paths, "../other/link/..")
+	}
+	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
 			dst := t.TempDir()
 			require.NoError(t, CopyDir(path, dst))
 			list, err := ListFiles(dst)
 			require.NoError(t, err)
 			assert.Equal(t, []string{filepath.Join(dst, ".hidden"), filepath.Join(dst, "sub", "file.txt")}, list)
+			content, err := os.ReadFile(filepath.Join(dst, "sub", "file.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, "file", string(content))
 		})
 	}
+	require.ErrorContains(t, CopyDir("", t.TempDir()), "can't list source files", "not the current directory")
 }
 
 func TestTempFileName(t *testing.T) {
