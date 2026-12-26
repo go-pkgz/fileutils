@@ -581,6 +581,27 @@ func TestTouchFile(t *testing.T) {
 		assert.True(t, info.ModTime().After(origInfo.ModTime()))
 	})
 
+	t.Run("file appears after the check", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		file, other := filepath.Join(tmpDir, "file.txt"), filepath.Join(tmpDir, "other.txt")
+		for i := 0; i < 1000; i++ {
+			require.NoError(t, os.WriteFile(other, []byte("test"), 0o600))
+			renamed := make(chan error)
+			go func(delay time.Duration) {
+				for start := time.Now(); time.Since(start) < delay; { // time.Sleep is not that precise
+				}
+				renamed <- os.Rename(other, file)
+			}(time.Duration(i%100) * time.Microsecond / 2)
+			require.NoError(t, TouchFile(file))
+			require.NoError(t, <-renamed)
+
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, "test", string(data), "attempt %d", i)
+			require.NoError(t, os.Remove(file))
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		err := TouchFile("")
 		require.Error(t, err)

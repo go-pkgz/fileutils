@@ -375,13 +375,16 @@ func TouchFile(path string) error {
 		if err := os.MkdirAll(filepath.Dir(resolveDots(path)), 0o750); err != nil {
 			return fmt.Errorf("failed to create directory: %w", err)
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // intentionally permissive
+		// no O_TRUNC, the file can appear with content after the check above
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644) //nolint:gosec // intentionally permissive
 		if err != nil {
 			return fmt.Errorf("failed to create file: %w", err)
 		}
 		if err := f.Close(); err != nil {
 			return fmt.Errorf("failed to close file: %w", err)
 		}
+		now := time.Now()
+		_ = os.Chtimes(path, now, now) // for a file that appeared after the check, a new one has these times already
 		return nil
 	}
 
