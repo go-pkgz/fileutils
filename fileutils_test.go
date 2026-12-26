@@ -668,24 +668,22 @@ func TestTouchFile(t *testing.T) {
 	})
 
 	t.Run("file appears after the check", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		file, other := filepath.Join(tmpDir, "file.txt"), filepath.Join(tmpDir, "other.txt")
-		for i := 0; i < 1000; i++ {
-			require.NoError(t, os.WriteFile(other, []byte("test"), 0o600))
-			renamed := make(chan error)
-			go func(delay time.Duration) {
-				for start := time.Now(); time.Since(start) < delay; { // time.Sleep is not that precise
-				}
-				renamed <- os.Rename(other, file)
-			}(time.Duration(i%100) * time.Microsecond / 2)
-			require.NoError(t, TouchFile(file))
-			require.NoError(t, <-renamed)
+		file := filepath.Join(t.TempDir(), "file.txt")
+		old := time.Now().Add(-time.Hour)
+		err := touchFile(file, func(name string) (os.FileInfo, error) {
+			info, err := os.Stat(name)
+			require.NoError(t, os.WriteFile(name, []byte("test"), 0o600))
+			require.NoError(t, os.Chtimes(name, old, old))
+			return info, err
+		})
+		require.NoError(t, err)
 
-			data, err := os.ReadFile(file)
-			require.NoError(t, err)
-			require.Equal(t, "test", string(data), "attempt %d", i)
-			require.NoError(t, os.Remove(file))
-		}
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Equal(t, "test", string(data))
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		assert.Greater(t, info.ModTime().Sub(old), 30*time.Minute, "not the time from before the call")
 	})
 
 	t.Run("errors", func(t *testing.T) {

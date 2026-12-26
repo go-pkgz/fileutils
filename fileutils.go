@@ -423,12 +423,17 @@ func moveFile(src, dst string, rename func(oldpath, newpath string) error) error
 // TouchFile creates an empty file if it doesn't exist,
 // or updates access and modification times if it does.
 func TouchFile(path string) error {
+	return touchFile(path, os.Stat)
+}
+
+// touchFile is TouchFile with the stat call injected, so a file that appears after the check can be tested.
+func touchFile(path string, stat func(name string) (os.FileInfo, error)) error {
 	if path == "" {
 		return errors.New("empty path")
 	}
 
 	// try to get file info
-	_, err := os.Stat(path)
+	_, err := stat(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("failed to stat file: %w", err)
