@@ -32,7 +32,9 @@ const (
 
 // FileEvent represents a file system event
 type FileEvent struct {
-	Path string         // path to the file or directory
+	// path to the file or directory. If the watched path has ".." after a link, it can start with the directory
+	// this leads to, and be absolute even if the watched path is relative.
+	Path string
 	Type enum.EventType // type of event
 }
 
@@ -65,16 +67,16 @@ func NewFileWatcher(path string, callback func(FileEvent)) (*FileWatcher, error)
 		return nil, fmt.Errorf("failed to create watcher: %w", err)
 	}
 
-	// add path to watcher
-	if err := watcher.Add(resolveDots(path)); err != nil {
-		_ = watcher.Close()
-		return nil, fmt.Errorf("failed to watch path %s: %w", path, err)
-	}
-
 	fw := &FileWatcher{
 		watcher:  watcher,
 		callback: callback,
 		done:     make(chan struct{}),
+	}
+
+	// add path to watcher
+	if err := fw.add(path); err != nil {
+		_ = watcher.Close()
+		return nil, fmt.Errorf("failed to watch path %s: %w", path, err)
 	}
 
 	// start watching in a goroutine
@@ -148,7 +150,16 @@ func (fw *FileWatcher) AddPath(path string) error {
 		return fmt.Errorf("path does not exist: %s", path)
 	}
 
-	return fw.watcher.Add(resolveDots(path))
+	return fw.add(path)
+}
+
+// add resolves the path and adds it to the watcher
+func (fw *FileWatcher) add(path string) error {
+	name, err := resolveDots(path)
+	if err != nil {
+		return err
+	}
+	return fw.watcher.Add(name)
 }
 
 // RemovePath removes a path from the watcher
@@ -157,7 +168,11 @@ func (fw *FileWatcher) RemovePath(path string) error {
 		return errors.New("empty path")
 	}
 
-	return fw.watcher.Remove(resolveDots(path))
+	name, err := resolveDots(path)
+	if err != nil {
+		return err
+	}
+	return fw.watcher.Remove(name)
 }
 
 // WatchRecursive watches a directory and the subdirectories it has at the time of the call. Call AddPath for
@@ -189,8 +204,14 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 		done:     make(chan struct{}),
 	}
 
+	root, err := walkRoot(dir)
+	if err != nil {
+		_ = watcher.Close()
+		return nil, fmt.Errorf("failed to set up recursive watching: %w", err)
+	}
+
 	// add all subdirectories
-	err = filepath.Walk(walkRoot(dir), func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}

@@ -350,12 +350,98 @@ func TestPathThroughLink(t *testing.T) {
 	}
 }
 
+func TestPathThroughLinkAndMissingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cleans the path as text itself")
+	}
+	for _, dir := range []string{"/link/../missing/../out", "/missing/../link/../out", "/link/../missing/sub/../../out",
+		"/link/../missing/../sub/../out"} {
+		t.Run(dir, func(t *testing.T) {
+			base, target := linkedParent(t)
+			src := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(src, "src.txt"), []byte("content"), 0o600))
+			require.NoError(t, CopyDir(src, base+dir))
+			assert.FileExists(t, filepath.Join(target, "out", "src.txt"))
+			assert.NoDirExists(t, filepath.Join(base, "out"))
+
+			name, err := TempFileName(base+dir, "tmp-*")
+			require.NoError(t, err)
+			resolved, err := filepath.EvalSymlinks(target) // the temporary directory can have a link in its path too
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(resolved, "out"), filepath.Dir(name))
+		})
+	}
+
+	t.Run("second link", func(t *testing.T) {
+		base, target := linkedParent(t)
+		other := filepath.Join(filepath.Dir(base), "other")
+		require.NoError(t, os.MkdirAll(filepath.Join(other, "sub"), 0o750))
+		require.NoError(t, os.Symlink("../other/sub", filepath.Join(target, "link")))
+		src := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(src, "src.txt"), []byte("content"), 0o600))
+		require.NoError(t, CopyDir(src, base+"/link/../missing/../link/../out"))
+		assert.FileExists(t, filepath.Join(other, "out", "src.txt"))
+	})
+}
+
+func TestPathThroughLinkToNoDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cleans the path as text itself")
+	}
+	src := filepath.Join(t.TempDir(), "src.txt")
+	require.NoError(t, os.WriteFile(src, []byte("content"), 0o600))
+	base := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(base, "file.txt"), []byte("content"), 0o600))
+	require.NoError(t, os.Symlink("no-such-dir", filepath.Join(base, "broken")))
+	require.NoError(t, os.Symlink("file.txt", filepath.Join(base, "file-link")))
+	require.NoError(t, os.Symlink("loop", filepath.Join(base, "loop")))
+	links := []string{"/broken", "/broken/.", "/missing/../broken", "/file-link", "/loop"}
+	if os.Getuid() != 0 { // root can access everything
+		require.NoError(t, os.MkdirAll(filepath.Join(base, "locked", "sub"), 0o750))
+		require.NoError(t, os.Symlink("locked/sub", filepath.Join(base, "locked-link")))
+		require.NoError(t, os.Chmod(filepath.Join(base, "locked"), 0))
+		defer func() { _ = os.Chmod(filepath.Join(base, "locked"), 0o750) }() //nolint:gosec // it's a directory
+		links = append(links, "/locked-link", "/locked/sub", "/locked/sub/..")
+	}
+	before, err := os.ReadDir(base)
+	require.NoError(t, err)
+
+	for name, call := range map[string]func(dir string) error{
+		"CopyFile":         func(dir string) error { return CopyFile(src, dir+"/out.txt") },
+		"MoveFile":         func(dir string) error { return MoveFile(src, dir+"/out.txt") },
+		"TouchFile":        func(dir string) error { return TouchFile(dir + "/out.txt") },
+		"CopyDir to":       func(dir string) error { return CopyDir(filepath.Dir(src), dir) },
+		"CopyDir from":     func(dir string) error { return CopyDir(dir, t.TempDir()) },
+		"ListFiles":        func(dir string) error { _, err := ListFiles(dir); return err },
+		"TempFileName":     func(dir string) error { _, err := TempFileName(dir, "tmp-*"); return err },
+		"TempFileName new": func(dir string) error { _, err := TempFileName(dir+"/new", "tmp-*"); return err },
+	} {
+		for _, link := range links {
+			t.Run(name+link, func(t *testing.T) {
+				require.Error(t, call(base+link+"/.."))
+				after, err := os.ReadDir(base)
+				require.NoError(t, err)
+				assert.Len(t, after, len(before), "nothing is written next to the link")
+			})
+		}
+	}
+	assert.FileExists(t, src)
+}
+
 func TestResolveDots(t *testing.T) {
 	base, _ := linkedParent(t)
+	require.NoError(t, os.WriteFile(filepath.Join(base, "file.txt"), []byte("content"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(base, "locked"), 0))
+	require.NoError(t, os.Mkdir(filepath.Join(base, "dir"), 0o750))
+	require.NoError(t, os.Symlink("dir", filepath.Join(base, "sibling-dir")))
 	// cleaning these as text is fine or there is nothing to resolve
-	for _, path := range []string{"", ".", "..", "../", "../fileutils", "a..", "..a/b", "a..b", "no-such-dir/..", base, base + "/",
-		base + "/link", base + "/link/", base + "/link/.", base + "/..", base + "/../base/link", base + "/missing/../new", base + "/link/..a"} {
-		assert.Equal(t, path, resolveDots(path))
+	for _, path := range []string{"", ".", "..", "../", "../..", "../fileutils", "a..", "..a/b", "a..b", "no-such-dir/..", "/", "/..", base,
+		base + "/", base + "/link", base + "/link/", base + "/link/.", base + "/..", base + "/../base/link", base + "/missing/../new",
+		base + "/link/..a", base + "/missing/sub/../../new", base + "/file.txt/../new", base + "/file.txt/sub/../../new",
+		base + "/locked/../new", base + "/sibling-dir/../new", base + "/link/missing/../new"} {
+		res, err := resolveDots(path)
+		require.NoError(t, err)
+		assert.Equal(t, path, res)
 	}
 }
 
