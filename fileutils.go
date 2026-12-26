@@ -179,7 +179,7 @@ func CopyDir(src, dst string) error {
 // links inside it are listed and not followed. If the directory has ".." after a link, the paths can start with
 // the directory it leads to, and be absolute even if the directory is relative.
 func ListFiles(directory string) (list []string, err error) {
-	root, err := walkRoot(directory)
+	root, _, err := walkRoot(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -199,16 +199,17 @@ func ListFiles(directory string) (list []string, err error) {
 	return list, err
 }
 
-// walkRoot returns the directory for filepath.Walk, which follows a link to a directory only with a separator at the end
-func walkRoot(directory string) (string, error) {
-	directory, err := resolveDots(directory)
+// walkRoot returns the directory for filepath.Walk, which follows a link to a directory only with a separator at the
+// end, and whether a ".." in it follows a link
+func walkRoot(directory string) (root string, link bool, err error) {
+	root, link, err = resolveDotsLink(directory)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if info, err := os.Lstat(directory); err == nil && info.Mode()&os.ModeSymlink != 0 && IsDir(directory) {
-		return directory + string(filepath.Separator), nil
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 && IsDir(root) {
+		root += string(filepath.Separator)
 	}
-	return directory, nil
+	return root, link, nil
 }
 
 // parentDir returns the directory of the file
@@ -225,8 +226,14 @@ func parentDir(file string) (string, error) {
 // A path without this problem is returned as it is. A ".." after an element that does not exist only removes this
 // element, and one after a link that leads to no directory is an error.
 func resolveDots(path string) (string, error) {
+	path, _, err := resolveDotsLink(path)
+	return path, err
+}
+
+// resolveDotsLink is resolveDots that also tells whether a ".." follows a link, even one that doesn't change the path
+func resolveDotsLink(path string) (resolved string, link bool, err error) {
 	if runtime.GOOS == "windows" { // the system cleans "..", as text too
-		return path, nil
+		return path, false, nil
 	}
 	start := 0 // of the current element
 	for i := 0; i <= len(path); i++ {
@@ -245,29 +252,30 @@ func resolveDots(path string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
+		link = true
 
 		parentPath := dir + string(filepath.Separator) + ".."
 		parent, err := os.Stat(parentPath)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if cleaned, e := os.Stat(filepath.Dir(dir)); e == nil && os.SameFile(parent, cleaned) {
 			continue
 		}
-		resolved, err := filepath.EvalSymlinks(parentPath)
+		dir, err = filepath.EvalSymlinks(parentPath)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		path = resolved + path[i:]
-		i = len(resolved)
+		path = dir + path[i:]
+		i = len(dir)
 		start = i + 1
 	}
-	return path, nil
+	return path, link, nil
 }
 
 // TempFileName returns a new temporary file name in the directory dir.

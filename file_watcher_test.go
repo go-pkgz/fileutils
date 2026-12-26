@@ -205,11 +205,13 @@ func TestRemovePathAfterLinkChange(t *testing.T) {
 				}
 				require.Equal(t, []string{other}, watcher.watcher.WatchList())
 
-				require.NoError(t, watcher.AddPath(base)) // the directory of the link, watched by its own name
-				for _, path := range tt.removed {
+				// the directory of the link and the one inside it, watched by their own names
+				require.NoError(t, watcher.AddPath(base))
+				require.NoError(t, watcher.AddPath(filepath.Join(base, "sub")))
+				for _, path := range append(tt.removed, tt.removed...) {
 					require.ErrorIs(t, watcher.RemovePath(base+"/link/.."+path), fsnotify.ErrNonExistentWatch, "removed already")
 				}
-				assert.ElementsMatch(t, []string{other, base}, watcher.watcher.WatchList())
+				assert.ElementsMatch(t, []string{other, base, filepath.Join(base, "sub")}, watcher.watcher.WatchList())
 			})
 		}
 	}
@@ -264,11 +266,34 @@ func TestRemovePathAfterLinkChange(t *testing.T) {
 		}
 		require.NoError(t, os.RemoveAll(other))
 		require.Eventually(t, func() bool { return len(watcher.watcher.WatchList()) == 1 }, 5*time.Second, time.Millisecond)
-		names := watcher.names[base+"/link/.."]
+		names := watcher.added[base+"/link/.."].names
 		require.Len(t, names, 2)
 		assert.Equal(t, "target", filepath.Base(names[1]), "the last name is where the path leads now")
 		require.NoError(t, watcher.RemovePath(base+"/link/.."))
 		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("link replaced by a directory", func(t *testing.T) {
+		for _, removedFirst := range []bool{true, false} {
+			base, _ := linkedParent(t)
+			path := base + "/link/.."
+			watcher, _ := newTestWatcher(t, path)
+			if removedFirst {
+				require.NoError(t, watcher.RemovePath(path))
+			}
+			require.NoError(t, os.Remove(filepath.Join(base, "link")))
+			require.NoError(t, os.Mkdir(filepath.Join(base, "link"), 0o750))
+			require.NoError(t, watcher.AddPath(path))
+			require.NoError(t, watcher.RemovePath(path))
+			assert.Empty(t, watcher.watcher.WatchList())
+
+			require.NoError(t, watcher.AddPath(base))
+			if removedFirst {
+				require.NoError(t, watcher.RemovePath(path), "added without a link the last time")
+				continue
+			}
+			require.ErrorIs(t, watcher.RemovePath(path), fsnotify.ErrNonExistentWatch, "removed already")
+		}
 	})
 
 	t.Run("two dots in a name", func(t *testing.T) {
@@ -293,6 +318,44 @@ func TestRemovePathAfterLinkChange(t *testing.T) {
 		require.Error(t, watcher.RemovePath(base+"/link/.."), "removed already")
 		require.Error(t, watcher.RemovePath(base+"/link/../"), "never added")
 		assert.ElementsMatch(t, []string{target, base}, watcher.watcher.WatchList())
+	})
+}
+
+func TestRemovePathDotsWithoutLink(t *testing.T) {
+	base := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "sub"), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "logs", "old"), 0o750))
+	path := base + "/sub/../logs"
+
+	t.Run("AddPath", func(t *testing.T) {
+		watcher, _ := newTestWatcher(t, path)
+		require.NoError(t, watcher.RemovePath(path))
+		require.NoError(t, watcher.AddPath(path+"/"))
+		require.NoError(t, watcher.RemovePath(path), "without a link every way to write the path works")
+		assert.Empty(t, watcher.watcher.WatchList())
+		require.ErrorIs(t, watcher.RemovePath(path), fsnotify.ErrNonExistentWatch)
+	})
+
+	t.Run("failed removal", func(t *testing.T) {
+		watcher, _ := newTestWatcher(t, path)
+		logs := filepath.Join(base, "logs")
+		require.NoError(t, watcher.RemovePath(logs))
+		require.ErrorIs(t, watcher.RemovePath(path), fsnotify.ErrNonExistentWatch)
+		assert.NotContains(t, watcher.added, path)
+		require.NoError(t, watcher.AddPath(logs))
+		require.NoError(t, watcher.RemovePath(path), "another attempt reaches fsnotify")
+		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("WatchRecursive", func(t *testing.T) {
+		watcher, err := WatchRecursive(path, func(FileEvent) {})
+		require.NoError(t, err)
+		defer func() { _ = watcher.Close() }()
+		old := path + string(filepath.Separator) + "old"
+		require.NoError(t, watcher.RemovePath(old))
+		require.NoError(t, watcher.AddPath(filepath.Join(base, "logs", "old")))
+		require.NoError(t, watcher.RemovePath(old))
+		assert.Equal(t, []string{filepath.Join(base, "logs")}, watcher.watcher.WatchList())
 	})
 }
 

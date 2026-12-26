@@ -47,7 +47,13 @@ type FileWatcher struct {
 	closeOnce sync.Once
 
 	mu    sync.Mutex
-	names map[string][]string // names in watcher of the added paths with "..", for RemovePath
+	added map[string]addedPath // added paths with "..", for RemovePath
+}
+
+// addedPath is a path given to FileWatcher
+type addedPath struct {
+	names []string // given to the fsnotify watcher, the last one is from the latest add
+	link  bool     // ".." followed a link when the path was added, so the path can lead to another directory now
 }
 
 // NewFileWatcher creates a new file watcher for the specified path
@@ -75,7 +81,7 @@ func NewFileWatcher(path string, callback func(FileEvent)) (*FileWatcher, error)
 		watcher:  watcher,
 		callback: callback,
 		done:     make(chan struct{}),
-		names:    map[string][]string{},
+		added:    map[string]addedPath{},
 	}
 
 	// add path to watcher
@@ -160,16 +166,16 @@ func (fw *FileWatcher) AddPath(path string) error {
 
 // add resolves the path and adds it to the watcher
 func (fw *FileWatcher) add(path string) error {
-	name, err := resolveDots(path)
+	name, link, err := resolveDotsLink(path)
 	if err != nil {
 		return err
 	}
-	return fw.addAs(path, name)
+	return fw.addAs(path, name, link)
 }
 
 // addAs adds a path to the watcher under the resolved name. The name is kept, because the path can lead to another
 // directory later. A path without ".." is its own name.
-func (fw *FileWatcher) addAs(path, name string) error {
+func (fw *FileWatcher) addAs(path, name string, link bool) error {
 	name = filepath.Clean(name)
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
@@ -179,13 +185,15 @@ func (fw *FileWatcher) addAs(path, name string) error {
 	if !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../") {
 		return nil
 	}
-	names := []string{}
-	for _, n := range fw.names[path] {
+	added := addedPath{link: link}
+	for _, n := range fw.added[path].names {
+		added.link = added.link || fw.added[path].link
 		if n != name {
-			names = append(names, n)
+			added.names = append(added.names, n)
 		}
 	}
-	fw.names[path] = append(names, name) // the last one is where the path leads now
+	added.names = append(added.names, name)
+	fw.added[path] = added
 	return nil
 }
 
@@ -199,8 +207,8 @@ func (fw *FileWatcher) RemovePath(path string) error {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	notAdded := fmt.Errorf("%w: %s", fsnotify.ErrNonExistentWatch, path)
-	names, added := fw.names[path]
-	if !added {
+	added, ok := fw.added[path]
+	if !ok {
 		name, err := resolveDots(path)
 		if err != nil {
 			return err
@@ -211,9 +219,12 @@ func (fw *FileWatcher) RemovePath(path string) error {
 		return fw.watcher.Remove(filepath.Clean(path))
 	}
 
-	fw.names[path] = nil // the path stays known, so the next call doesn't remove the watch of another directory
+	delete(fw.added, path)
+	if added.link { // the path stays known, so the next call doesn't remove the watch of another directory
+		fw.added[path] = addedPath{link: true}
+	}
 	err, removed := notAdded, false
-	for _, name := range names {
+	for _, name := range added.names {
 		err = fw.watcher.Remove(name) // only the last one counts, a directory from before a change can be gone
 		removed = removed || err == nil
 	}
@@ -250,10 +261,10 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 		watcher:  watcher,
 		callback: callback,
 		done:     make(chan struct{}),
-		names:    map[string][]string{},
+		added:    map[string]addedPath{},
 	}
 
-	root, err := walkRoot(dir)
+	root, link, err := walkRoot(dir)
 	if err != nil {
 		_ = watcher.Close()
 		return nil, fmt.Errorf("failed to set up recursive watching: %w", err)
@@ -269,7 +280,7 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 			if rel, err := filepath.Rel(root, path); err == nil && rel != "." {
 				added = strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator) + rel
 			}
-			if err := fw.addAs(added, path); err != nil {
+			if err := fw.addAs(added, path, link); err != nil {
 				return fmt.Errorf("failed to watch directory %s: %w", path, err)
 			}
 		}
