@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,6 +141,158 @@ func TestWatchPathThroughLink(t *testing.T) {
 		defer func() { _ = watcher.Close() }()
 		require.NoError(t, os.WriteFile(file, []byte("content"), 0o600))
 		waitForEvent(t, eventCh, file)
+	})
+}
+
+func TestRemovePathAfterLinkChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cleans the path as text itself")
+	}
+	recursive := func(t *testing.T, dir string) *FileWatcher {
+		t.Helper()
+		watcher, err := WatchRecursive(dir, func(FileEvent) {})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = watcher.Close() })
+		return watcher
+	}
+	single := func(t *testing.T, dir string) *FileWatcher {
+		t.Helper()
+		watcher, _ := newTestWatcher(t, dir)
+		return watcher
+	}
+	added := func(t *testing.T, dir string) *FileWatcher {
+		t.Helper()
+		watcher, _ := newTestWatcher(t, dir+"/sub")
+		require.NoError(t, watcher.RemovePath(dir+"/sub"))
+		require.NoError(t, watcher.AddPath(dir))
+		return watcher
+	}
+
+	tests := []struct {
+		name    string
+		watch   func(t *testing.T, dir string) *FileWatcher
+		start   string // where base/link leads to when the watch starts
+		removed []string
+	}{
+		{name: "NewFileWatcher", watch: single, start: "../target/sub", removed: []string{""}},
+		{name: "AddPath", watch: added, start: "../target/sub", removed: []string{""}},
+		{name: "WatchRecursive", watch: recursive, start: "../target/sub", removed: []string{"", "/sub"}},
+		{name: "WatchRecursive with a separator", watch: func(t *testing.T, dir string) *FileWatcher { return recursive(t, dir+"/") },
+			start: "../target/sub", removed: []string{"/", "/sub"}},
+		{name: "NewFileWatcher, cleaned path is right at first", watch: single, start: "sub", removed: []string{""}},
+	}
+	for _, tt := range tests {
+		for _, state := range []string{"other", "deleted"} {
+			t.Run(tt.name+" "+state, func(t *testing.T) {
+				base, _ := linkedParent(t)
+				base, err := filepath.EvalSymlinks(base) // the temporary directory can have a link in its path too
+				require.NoError(t, err)
+				link := filepath.Join(base, "link")
+				other := filepath.Join(filepath.Dir(base), "other")
+				require.NoError(t, os.MkdirAll(filepath.Join(other, "sub"), 0o750))
+				require.NoError(t, os.Mkdir(filepath.Join(base, "sub"), 0o750))
+				require.NoError(t, os.Remove(link))
+				require.NoError(t, os.Symlink(tt.start, link))
+
+				watcher := tt.watch(t, base+"/link/..")
+				require.NoError(t, watcher.AddPath(other))
+				require.NoError(t, os.Remove(link))
+				if state == "other" {
+					require.NoError(t, os.Symlink("../other/sub", link))
+				}
+				for _, path := range tt.removed {
+					require.NoError(t, watcher.RemovePath(base+"/link/.."+path))
+				}
+				require.Equal(t, []string{other}, watcher.watcher.WatchList())
+
+				require.NoError(t, watcher.AddPath(base)) // the directory of the link, watched by its own name
+				for _, path := range tt.removed {
+					require.ErrorIs(t, watcher.RemovePath(base+"/link/.."+path), fsnotify.ErrNonExistentWatch, "removed already")
+				}
+				assert.ElementsMatch(t, []string{other, base}, watcher.watcher.WatchList())
+			})
+		}
+	}
+
+	t.Run("added before and after the change", func(t *testing.T) {
+		base, target := linkedParent(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(base), "other", "sub"), 0o750))
+		watcher, _ := newTestWatcher(t, base+"/link/..")
+		require.NoError(t, watcher.AddPath(base+"/link/.."))
+		require.NoError(t, os.Remove(filepath.Join(base, "link")))
+		require.NoError(t, os.Symlink("../other/sub", filepath.Join(base, "link")))
+		require.NoError(t, watcher.AddPath(base+"/link/.."))
+		require.Len(t, watcher.watcher.WatchList(), 2)
+		require.DirExists(t, target)
+		require.NoError(t, watcher.RemovePath(base+"/link/.."))
+		assert.Empty(t, watcher.watcher.WatchList())
+		require.Error(t, watcher.RemovePath(base+"/link/.."), "removed already")
+
+		require.NoError(t, watcher.AddPath(base+"/link/.."))
+		require.Len(t, watcher.watcher.WatchList(), 1)
+		require.NoError(t, watcher.RemovePath(base+"/link/.."))
+		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("relative link changed to an absolute one", func(t *testing.T) {
+		base, target := linkedParent(t)
+		work, err := os.Getwd()
+		require.NoError(t, err)
+		work, err = filepath.EvalSymlinks(work) // ".." in a relative path starts at the resolved directory
+		require.NoError(t, err)
+		base, err = filepath.EvalSymlinks(base)
+		require.NoError(t, err)
+		relative, err := filepath.Rel(work, base)
+		require.NoError(t, err)
+		watcher, _ := newTestWatcher(t, relative+"/link/..")
+		require.NoError(t, os.Remove(filepath.Join(base, "link")))
+		require.NoError(t, os.Symlink(filepath.Join(target, "sub"), filepath.Join(base, "link")))
+		require.NoError(t, watcher.AddPath(relative+"/link/.."))
+		require.NoError(t, watcher.RemovePath(relative+"/link/.."), "on Linux both names have one watch")
+		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("changed and changed back", func(t *testing.T) {
+		base, _ := linkedParent(t)
+		link, other := filepath.Join(base, "link"), filepath.Join(filepath.Dir(base), "other")
+		require.NoError(t, os.MkdirAll(filepath.Join(other, "sub"), 0o750))
+		watcher, _ := newTestWatcher(t, base+"/link/..")
+		for _, target := range []string{"../other/sub", "../target/sub"} {
+			require.NoError(t, os.Remove(link))
+			require.NoError(t, os.Symlink(target, link))
+			require.NoError(t, watcher.AddPath(base+"/link/.."))
+		}
+		require.NoError(t, os.RemoveAll(other))
+		require.Eventually(t, func() bool { return len(watcher.watcher.WatchList()) == 1 }, 5*time.Second, time.Millisecond)
+		names := watcher.names[base+"/link/.."]
+		require.Len(t, names, 2)
+		assert.Equal(t, "target", filepath.Base(names[1]), "the last name is where the path leads now")
+		require.NoError(t, watcher.RemovePath(base+"/link/.."))
+		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("two dots in a name", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "a..b")
+		require.NoError(t, os.Mkdir(dir, 0o750))
+		watcher, _ := newTestWatcher(t, dir)
+		require.NoError(t, watcher.RemovePath(dir))
+		require.NoError(t, watcher.AddPath(dir+"/"))
+		require.NoError(t, watcher.RemovePath(dir), "the path has no .. element, so every way to write it works")
+		assert.Empty(t, watcher.watcher.WatchList())
+	})
+
+	t.Run("directory watched by its own name later", func(t *testing.T) {
+		base, target := linkedParent(t)
+		watcher, _ := newTestWatcher(t, base+"/link/..")
+		require.NoError(t, watcher.AddPath(base+"/link/.."))
+		require.NoError(t, watcher.RemovePath(base+"/link/.."))
+		target, err := filepath.EvalSymlinks(target) // the temporary directory can have a link in its path too
+		require.NoError(t, err)
+		require.NoError(t, watcher.AddPath(target))
+		require.NoError(t, watcher.AddPath(base))
+		require.Error(t, watcher.RemovePath(base+"/link/.."), "removed already")
+		require.Error(t, watcher.RemovePath(base+"/link/../"), "never added")
+		assert.ElementsMatch(t, []string{target, base}, watcher.watcher.WatchList())
 	})
 }
 

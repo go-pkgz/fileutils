@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/fsnotify/fsnotify"
@@ -44,6 +45,9 @@ type FileWatcher struct {
 	callback  func(FileEvent)
 	done      chan struct{}
 	closeOnce sync.Once
+
+	mu    sync.Mutex
+	names map[string][]string // names in watcher of the added paths with "..", for RemovePath
 }
 
 // NewFileWatcher creates a new file watcher for the specified path
@@ -71,6 +75,7 @@ func NewFileWatcher(path string, callback func(FileEvent)) (*FileWatcher, error)
 		watcher:  watcher,
 		callback: callback,
 		done:     make(chan struct{}),
+		names:    map[string][]string{},
 	}
 
 	// add path to watcher
@@ -159,20 +164,63 @@ func (fw *FileWatcher) add(path string) error {
 	if err != nil {
 		return err
 	}
-	return fw.watcher.Add(name)
+	return fw.addAs(path, name)
 }
 
-// RemovePath removes a path from the watcher
+// addAs adds a path to the watcher under the resolved name. The name is kept, because the path can lead to another
+// directory later. A path without ".." is its own name.
+func (fw *FileWatcher) addAs(path, name string) error {
+	name = filepath.Clean(name)
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	if err := fw.watcher.Add(name); err != nil {
+		return err
+	}
+	if !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../") {
+		return nil
+	}
+	names := []string{}
+	for _, n := range fw.names[path] {
+		if n != name {
+			names = append(names, n)
+		}
+	}
+	fw.names[path] = append(names, name) // the last one is where the path leads now
+	return nil
+}
+
+// RemovePath removes a path from the watcher. Pass a path with ".." after a link the way it was added, as the link
+// can lead to another directory by now.
 func (fw *FileWatcher) RemovePath(path string) error {
 	if path == "" {
 		return errors.New("empty path")
 	}
 
-	name, err := resolveDots(path)
-	if err != nil {
-		return err
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	notAdded := fmt.Errorf("%w: %s", fsnotify.ErrNonExistentWatch, path)
+	names, added := fw.names[path]
+	if !added {
+		name, err := resolveDots(path)
+		if err != nil {
+			return err
+		}
+		if name != path { // the directory the path leads to can have a watch of its own
+			return notAdded
+		}
+		return fw.watcher.Remove(filepath.Clean(path))
 	}
-	return fw.watcher.Remove(name)
+
+	fw.names[path] = nil // the path stays known, so the next call doesn't remove the watch of another directory
+	err, removed := notAdded, false
+	for _, name := range names {
+		err = fw.watcher.Remove(name) // only the last one counts, a directory from before a change can be gone
+		removed = removed || err == nil
+	}
+	if removed && errors.Is(err, fsnotify.ErrNonExistentWatch) {
+		return nil // the last name has no watch, for example its directory is gone, or on Linux it is one removed above
+	}
+	return err
 }
 
 // WatchRecursive watches a directory and the subdirectories it has at the time of the call. Call AddPath for
@@ -202,6 +250,7 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 		watcher:  watcher,
 		callback: callback,
 		done:     make(chan struct{}),
+		names:    map[string][]string{},
 	}
 
 	root, err := walkRoot(dir)
@@ -216,7 +265,11 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 			return err
 		}
 		if info.IsDir() {
-			if err := watcher.Add(path); err != nil {
+			added := dir
+			if rel, err := filepath.Rel(root, path); err == nil && rel != "." {
+				added = strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator) + rel
+			}
+			if err := fw.addAs(added, path); err != nil {
 				return fmt.Errorf("failed to watch directory %s: %w", path, err)
 			}
 		}
