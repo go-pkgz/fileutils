@@ -141,8 +141,11 @@ func CopyFile(src, dst string) error {
 	return dstFh.Sync()
 }
 
-// CopyDir copies all files from src to dst, recursively
+// CopyDir copies all files from src to dst, recursively. An empty dst is an error, use "." for the current directory.
 func CopyDir(src, dst string) error {
+	if dst == "" {
+		return errors.New("empty destination path")
+	}
 	root := src
 	// Walk and Rel clean the path as text, and for "link/.." this can be another directory. Windows itself does the same.
 	if runtime.GOOS != "windows" && strings.Contains(src, "..") {
