@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -37,9 +38,10 @@ type FileEvent struct {
 
 // FileWatcher watches for file system events
 type FileWatcher struct {
-	watcher  *fsnotify.Watcher
-	callback func(FileEvent)
-	done     chan struct{}
+	watcher   *fsnotify.Watcher
+	callback  func(FileEvent)
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewFileWatcher creates a new file watcher for the specified path
@@ -117,7 +119,7 @@ func (fw *FileWatcher) watch() {
 			if !ok {
 				return
 			}
-			// log error or call error callback
+			// print the error, because the callback gets only events
 			fmt.Printf("error: %v\n", err)
 
 		case <-fw.done:
@@ -126,10 +128,13 @@ func (fw *FileWatcher) watch() {
 	}
 }
 
-// Close stops watching and releases resources
-func (fw *FileWatcher) Close() error {
-	close(fw.done)
-	return fw.watcher.Close()
+// Close stops watching and releases resources. Another call does nothing and returns nil.
+func (fw *FileWatcher) Close() (err error) {
+	fw.closeOnce.Do(func() {
+		close(fw.done)
+		err = fw.watcher.Close()
+	})
+	return err
 }
 
 // AddPath adds a path to the watcher
@@ -155,7 +160,8 @@ func (fw *FileWatcher) RemovePath(path string) error {
 	return fw.watcher.Remove(path)
 }
 
-// WatchRecursive watches a directory recursively
+// WatchRecursive watches a directory and the subdirectories it has at the time of the call. Call AddPath for
+// a subdirectory made later to watch its files as well.
 func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) {
 	if dir == "" {
 		return nil, errors.New("empty directory path")
@@ -184,7 +190,7 @@ func WatchRecursive(dir string, callback func(FileEvent)) (*FileWatcher, error) 
 	}
 
 	// add all subdirectories
-	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(walkRoot(dir), func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}

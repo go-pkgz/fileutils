@@ -14,7 +14,7 @@ Package `fileutils` provides useful, high-level file operations.
 - `TouchFile` creates an empty file or updates the timestamps of an existing one
 - `Checksum` calculates a file checksum using MD5, SHA-1, SHA-2 and related algorithms
 - `FileWatcher` watches files or directories for changes
-- `WatchRecursive` watches a directory recursively for changes
+- `WatchRecursive` watches a directory and its existing subdirectories for changes; call `AddPath` for the ones made later
 
 ## Complete example
 

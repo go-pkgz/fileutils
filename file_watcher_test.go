@@ -85,6 +85,30 @@ func TestWatchRecursive(t *testing.T) {
 	waitForEvent(t, eventCh, testFile)
 }
 
+func TestWatchRecursiveLink(t *testing.T) {
+	tmpDir := t.TempDir()
+	subDir := filepath.Join(tmpDir, "dir", "subdir")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+	link := filepath.Join(tmpDir, "link")
+	require.NoError(t, os.Symlink(filepath.Join(tmpDir, "dir"), link))
+
+	eventCh := make(chan FileEvent, 100)
+	watcher, err := WatchRecursive(link, func(event FileEvent) { eventCh <- event })
+	require.NoError(t, err)
+	defer func() { _ = watcher.Close() }()
+
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "dir", "test1.txt"), []byte("test content"), 0o600))
+	waitForEvent(t, eventCh, filepath.Join(link, "test1.txt"))
+	require.NoError(t, os.WriteFile(filepath.Join(subDir, "test2.txt"), []byte("test content"), 0o600))
+	waitForEvent(t, eventCh, filepath.Join(link, "subdir", "test2.txt"))
+}
+
+func TestFileWatcherCloseTwice(t *testing.T) {
+	watcher, _ := newTestWatcher(t, t.TempDir())
+	require.NoError(t, watcher.Close())
+	require.NoError(t, watcher.Close())
+}
+
 func TestFileWatcherAddPath(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile1 := filepath.Join(tmpDir, "test1.txt")
