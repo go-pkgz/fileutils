@@ -66,7 +66,7 @@ func NewFileWatcher(path string, callback func(FileEvent)) (*FileWatcher, error)
 	}
 
 	// add path to watcher
-	if err := watcher.Add(path); err != nil {
+	if err := watcher.Add(resolveDots(path)); err != nil {
 		_ = watcher.Close()
 		return nil, fmt.Errorf("failed to watch path %s: %w", path, err)
 	}
@@ -148,7 +148,7 @@ func (fw *FileWatcher) AddPath(path string) error {
 		return fmt.Errorf("path does not exist: %s", path)
 	}
 
-	return fw.watcher.Add(path)
+	return fw.watcher.Add(resolveDots(path))
 }
 
 // RemovePath removes a path from the watcher
@@ -157,7 +157,7 @@ func (fw *FileWatcher) RemovePath(path string) error {
 		return errors.New("empty path")
 	}
 
-	return fw.watcher.Remove(path)
+	return fw.watcher.Remove(resolveDots(path))
 }
 
 // WatchRecursive watches a directory and the subdirectories it has at the time of the call. Call AddPath for

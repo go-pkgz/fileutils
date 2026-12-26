@@ -297,6 +297,79 @@ func TestCopyDirEmptyDestination(t *testing.T) {
 	}
 }
 
+func TestPathThroughLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cleans the path as text itself")
+	}
+	const content = "content"
+	setup := func(t *testing.T) (src, base, target string) {
+		t.Helper()
+		src = filepath.Join(t.TempDir(), "src.txt")
+		require.NoError(t, os.WriteFile(src, []byte(content), 0o600))
+		base, target = linkedParent(t)
+		return src, base, target
+	}
+
+	t.Run("ListFiles", func(t *testing.T) {
+		_, base, target := setup(t)
+		require.NoError(t, os.WriteFile(filepath.Join(target, "file.txt"), []byte(content), 0o600))
+		list, err := ListFiles(base + "/link/..")
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+		data, err := os.ReadFile(list[0])
+		require.NoError(t, err)
+		assert.Equal(t, content, string(data))
+	})
+
+	t.Run("TempFileName", func(t *testing.T) {
+		_, base, target := setup(t)
+		target, err := filepath.EvalSymlinks(target) // the temporary directory can have a link in its path too
+		require.NoError(t, err)
+		for _, dir := range []string{"", "/new", "/new/sub"} {
+			name, err := TempFileName(base+"/link/.."+dir, "tmp-*")
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(target, dir), filepath.Dir(name))
+		}
+	})
+
+	for name, write := range map[string]func(src, dst string) error{
+		"CopyFile": CopyFile, "MoveFile": MoveFile,
+		"TouchFile": func(_, dst string) error { return TouchFile(dst) },
+		"CopyDir":   func(src, dst string) error { return CopyDir(filepath.Dir(src), strings.TrimSuffix(dst, "src.txt")) },
+	} {
+		for _, dir := range []string{"", "new/", "new/sub/"} {
+			t.Run(name+" to "+dir, func(t *testing.T) {
+				src, base, target := setup(t)
+				require.NoError(t, write(src, base+"/link/../"+dir+"src.txt"))
+				assert.FileExists(t, filepath.Join(target, dir, "src.txt"))
+				list, err := os.ReadDir(base)
+				require.NoError(t, err)
+				assert.Len(t, list, 1, "only the link")
+			})
+		}
+	}
+}
+
+func TestResolveDots(t *testing.T) {
+	base, _ := linkedParent(t)
+	// cleaning these as text is fine or there is nothing to resolve
+	for _, path := range []string{"", ".", "..", "../", "../fileutils", "a..", "..a/b", "a..b", "no-such-dir/..", base, base + "/",
+		base + "/link", base + "/link/", base + "/link/.", base + "/..", base + "/../base/link", base + "/missing/../new", base + "/link/..a"} {
+		assert.Equal(t, path, resolveDots(path))
+	}
+}
+
+// linkedParent makes base/link pointing to target/sub, so that base/link/.. is target and not base
+func linkedParent(t *testing.T) (base, target string) {
+	t.Helper()
+	dir := t.TempDir()
+	base, target = filepath.Join(dir, "base"), filepath.Join(dir, "target")
+	require.NoError(t, os.Mkdir(base, 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "sub"), 0o750))
+	require.NoError(t, os.Symlink("../target/sub", filepath.Join(base, "link")))
+	return base, target
+}
+
 func TestTempFileName(t *testing.T) {
 	r1, err := TempFileName("", "something-*.txt")
 	require.NoError(t, err)

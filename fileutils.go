@@ -18,7 +18,6 @@ import (
 	slashpath "path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -93,9 +92,10 @@ func CopyFile(src, dst string) error {
 		return fmt.Errorf("can't copy non-regular source file %s (%s)", src, srcInfo.Mode().String())
 	}
 
-	err = os.MkdirAll(filepath.Dir(dst), 0o750)
+	dstDir := filepath.Dir(resolveDots(dst))
+	err = os.MkdirAll(dstDir, 0o750)
 	if err != nil {
-		return fmt.Errorf("can't make destination directory %s: %w", filepath.Dir(dst), err)
+		return fmt.Errorf("can't make destination directory %s: %w", dstDir, err)
 	}
 
 	// no O_TRUNC, the destination must be checked against the source before any data is discarded
@@ -146,13 +146,7 @@ func CopyDir(src, dst string) error {
 	if dst == "" {
 		return errors.New("empty destination path")
 	}
-	root := src
-	// Walk and Rel clean the path as text, and for "link/.." this can be another directory. Windows itself does the same.
-	if runtime.GOOS != "windows" && strings.Contains(src, "..") {
-		if resolved, err := filepath.EvalSymlinks(src); err == nil {
-			root = resolved
-		}
-	}
+	root, dst := resolveDots(src), resolveDots(dst)
 	list, err := ListFiles(root)
 	if err != nil {
 		return fmt.Errorf("can't list source files in %s: %w", src, err)
@@ -191,10 +185,36 @@ func ListFiles(directory string) (list []string, err error) {
 
 // walkRoot returns the directory for filepath.Walk, which follows a link to a directory only with a separator at the end
 func walkRoot(directory string) string {
+	directory = resolveDots(directory)
 	if info, err := os.Lstat(directory); err == nil && info.Mode()&os.ModeSymlink != 0 && IsDir(directory) {
 		return directory + string(filepath.Separator)
 	}
 	return directory
+}
+
+// resolveDots returns the path for calls that clean it as text, such as filepath.Dir, Join, Walk and fsnotify. Cleaning
+// "link/.." can give another directory than the system finds, in this case the part up to the last ".." gets resolved.
+// A path without this problem is returned as it is, and so is one that has no such directory.
+func resolveDots(path string) string {
+	isEdge := func(i int) bool { return i < 0 || i == len(path) || os.IsPathSeparator(path[i]) }
+	for end := len(path); end >= 2; end-- {
+		if path[end-2:end] != ".." || !isEdge(end-3) || !isEdge(end) {
+			continue
+		}
+		dir := path[:end]
+		info, err := os.Stat(dir)
+		if err != nil {
+			return path
+		}
+		if cleaned, e := os.Stat(filepath.Clean(dir)); e == nil && os.SameFile(info, cleaned) {
+			return path
+		}
+		if resolved, e := filepath.EvalSymlinks(dir); e == nil {
+			return resolved + path[end:]
+		}
+		return path
+	}
+	return path
 }
 
 // TempFileName returns a new temporary file name in the directory dir.
@@ -209,6 +229,7 @@ func TempFileName(dir, pattern string) (string, error) {
 	if dir == "" {
 		dir = os.TempDir()
 	}
+	dir = resolveDots(dir)
 
 	// prefixAndSuffix splits pattern by the last wildcard "*", if applicable
 	prefix, suffix := pattern, ""
@@ -306,7 +327,7 @@ func moveFile(src, dst string, rename func(oldpath, newpath string) error) error
 	}
 
 	// create destination directory if needed
-	if err = os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+	if err = os.MkdirAll(filepath.Dir(resolveDots(dst)), 0o750); err != nil {
 		return fmt.Errorf("failed to create destination directory: %w", err)
 	}
 
@@ -351,7 +372,7 @@ func TouchFile(path string) error {
 			return fmt.Errorf("failed to stat file: %w", err)
 		}
 		// create empty file with default mode
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		if err := os.MkdirAll(filepath.Dir(resolveDots(path)), 0o750); err != nil {
 			return fmt.Errorf("failed to create directory: %w", err)
 		}
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // intentionally permissive

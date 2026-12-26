@@ -3,6 +3,7 @@ package fileutils
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -101,6 +102,45 @@ func TestWatchRecursiveLink(t *testing.T) {
 	waitForEvent(t, eventCh, filepath.Join(link, "test1.txt"))
 	require.NoError(t, os.WriteFile(filepath.Join(subDir, "test2.txt"), []byte("test content"), 0o600))
 	waitForEvent(t, eventCh, filepath.Join(link, "subdir", "test2.txt"))
+}
+
+func TestWatchPathThroughLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cleans the path as text itself")
+	}
+	setup := func(t *testing.T) (dir, file string) {
+		t.Helper()
+		base, target := linkedParent(t)
+		resolved, err := filepath.EvalSymlinks(target) // the temporary directory can have a link in its path too
+		require.NoError(t, err)
+		return base + "/link/..", filepath.Join(resolved, "file.txt")
+	}
+
+	t.Run("NewFileWatcher", func(t *testing.T) {
+		dir, file := setup(t)
+		_, eventCh := newTestWatcher(t, dir)
+		require.NoError(t, os.WriteFile(file, []byte("content"), 0o600))
+		waitForEvent(t, eventCh, file)
+	})
+
+	t.Run("AddPath and RemovePath", func(t *testing.T) {
+		dir, file := setup(t)
+		watcher, eventCh := newTestWatcher(t, t.TempDir())
+		require.NoError(t, watcher.AddPath(dir))
+		require.NoError(t, os.WriteFile(file, []byte("content"), 0o600))
+		waitForEvent(t, eventCh, file)
+		require.NoError(t, watcher.RemovePath(dir))
+	})
+
+	t.Run("WatchRecursive", func(t *testing.T) {
+		dir, file := setup(t)
+		eventCh := make(chan FileEvent, 100)
+		watcher, err := WatchRecursive(dir, func(event FileEvent) { eventCh <- event })
+		require.NoError(t, err)
+		defer func() { _ = watcher.Close() }()
+		require.NoError(t, os.WriteFile(file, []byte("content"), 0o600))
+		waitForEvent(t, eventCh, file)
+	})
 }
 
 func TestFileWatcherCloseTwice(t *testing.T) {
