@@ -277,6 +277,26 @@ func TestCopyDirSourcePath(t *testing.T) {
 	require.ErrorContains(t, CopyDir("", t.TempDir()), "can't list source files", "not the current directory")
 }
 
+func TestCopyDirEmptyDestination(t *testing.T) {
+	workDir, err := os.Getwd()
+	require.NoError(t, err)
+	tmpDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(tmpDir, "src"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "src", "file.txt"), []byte("source"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "file.txt"), []byte("existing"), 0o600))
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { require.NoError(t, os.Chdir(workDir)) }()
+
+	for _, src := range []string{"src", "src/", "./src"} {
+		t.Run(src, func(t *testing.T) {
+			require.EqualError(t, CopyDir(src, ""), "empty destination path")
+			content, err := os.ReadFile("file.txt")
+			require.NoError(t, err)
+			assert.Equal(t, "existing", string(content))
+		})
+	}
+}
+
 func TestTempFileName(t *testing.T) {
 	r1, err := TempFileName("", "something-*.txt")
 	require.NoError(t, err)
